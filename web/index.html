@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>C + inline wasm</title>
+<body>
+<h1>C + inline wasm</h1>
+<p><label>Integers: <input id="numbers" value="1 2 3 4 5"></label>
+<p>Sum: <output id="result" for="numbers">loading…</output>
+<h2>Blur: allocator + SIMD</h2>
+<p><label>Image: <input id="file" type="file" accept="image/*"></label>
+<p><label>Passes: <input id="passes" type="range" min="0" max="50" value="10"></label>
+<label><input id="simd" type="checkbox" checked> SIMD</label>
+<output id="timing">loading…</output>
+<p><canvas id="canvas" width="800" height="500" style="max-width:100%"></canvas>
+<script type="module">
+  import { load } from "./wasm.js";
+  const input = document.getElementById("numbers");
+  const result = document.getElementById("result");
+  try {
+    const wasm = await load(await fetch("main.wasm"));
+    const update = () => {
+      try {
+        result.value = wasm.sum(input.value.split(/[\s,]+/).filter(Boolean).map(Number));
+      } catch (e) { result.value = e.message; }
+    };
+    input.addEventListener("input", update);
+    update();
+    setUpBlur(wasm);
+  } catch (e) { result.value = `Failed to load: ${e.message}`; }
+
+  function setUpBlur(wasm) {
+    const [file, passes, simd, timing, canvas] =
+      ["file", "passes", "simd", "timing", "canvas"].map((id) => document.getElementById(id));
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+
+    // Sample picture, until the user picks a file.
+    for (let i = 0; i < 40; i++) {
+      ctx.fillStyle = `hsl(${i * 47} 80% 55%)`;
+      ctx.fillRect((i % 8) * 100, Math.floor(i / 8) * 100, 100, 100);
+    }
+    ctx.fillStyle = "white";
+    ctx.font = "bold 120px sans-serif";
+    ctx.fillText("C + wasm", 110, 290);
+    let original = ctx.getImageData(0, 0, canvas.width, canvas.height);
+
+    const render = () => {
+      try {
+        const image = new ImageData(original.data.slice(), original.width, original.height);
+        const start = performance.now();
+        wasm.blur(image, passes.valueAsNumber, { simd: simd.checked });
+        const ms = performance.now() - start;
+        ctx.putImageData(image, 0, 0);
+        timing.value = `${passes.value} passes, ${image.width}×${image.height}: ${ms.toFixed(1)} ms`;
+      } catch (e) { timing.value = e.message; }
+    };
+    passes.addEventListener("input", render);
+    simd.addEventListener("input", render);
+    file.addEventListener("change", async () => {
+      if (!file.files.length) return;
+      try {
+        const bitmap = await createImageBitmap(file.files[0]);
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        ctx.drawImage(bitmap, 0, 0);
+        original = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        render();
+      } catch (e) { timing.value = `Cannot open image: ${e.message}`; }
+    });
+    render();
+  }
+</script>
+</body>
+</html>

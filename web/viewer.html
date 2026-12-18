@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Cloth recording</title>
+<style>
+  body { margin: 0; overflow: hidden; background: #20242b; color: #eee; font: 15px system-ui, sans-serif; }
+  canvas { display: block; }
+  #controls { position: fixed; inset: auto 0 0; display: flex; gap: 12px; align-items: center; padding: 12px 16px; background: #0008; }
+  #time { flex: 1; }
+  #label { min-width: 7em; text-align: right; font-variant-numeric: tabular-nums; }
+</style>
+<script type="importmap">{ "imports": { "three": "./vendor/three.module.js" } }</script>
+<body>
+<div id="controls">
+  <button id="play">Pause</button>
+  <input id="time" type="range" min="0" max="1" step="any" value="0" aria-label="Time">
+  <output id="label">loading…</output>
+</div>
+<script type="module">
+  // Shows recordings/body.json, or the one named in the address:
+  // viewer.html?recording=recordings/sphere.json. Add &time=2 to pause at 2 seconds.
+  import * as THREE from "three";
+  import { OrbitControls } from "./vendor/OrbitControls.js";
+  import { loadRecording } from "./three-player.js";
+
+  const [play, time, label] = ["play", "time", "label"].map((id) => document.getElementById(id));
+  const query = new URLSearchParams(location.search);
+  try {
+    await start();
+  } catch (e) {
+    label.value = e.message;
+  }
+
+  async function start() {
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(devicePixelRatio);
+    renderer.shadowMap.enabled = true;
+    document.body.prepend(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color("#20242b");
+    scene.add(new THREE.HemisphereLight("#dfe8ff", "#5a4a40", 1.4));
+    const sun = new THREE.DirectionalLight("#fff4e0", 2.8);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.normalBias = 0.01;
+    scene.add(sun, sun.target);
+
+    const player = await loadRecording(query.get("recording") ?? "recordings/body.json", {
+      materials: {
+        cloth: new THREE.MeshStandardMaterial({ color: "#c8443c", roughness: 0.85, side: THREE.DoubleSide }),
+        body: new THREE.MeshStandardMaterial({ color: "#b9bec8", roughness: 0.6 }),
+      },
+    });
+    player.object.traverse((o) => { o.castShadow = o.receiveShadow = true; });
+    scene.add(player.object);
+
+    // Fit the camera and the light to the last frame.
+    player.setTime(player.duration);
+    const bounds = new THREE.Box3().setFromObject(player.object, true);
+    const center = bounds.getCenter(new THREE.Vector3());
+    const size = bounds.getSize(new THREE.Vector3()).length();
+    const camera = new THREE.PerspectiveCamera(40, 1, size / 100, size * 20);
+    camera.position.copy(center).add(new THREE.Vector3(0.7, 0.5, 1).multiplyScalar(size));
+    sun.position.copy(center).add(new THREE.Vector3(1, 2, 1).multiplyScalar(size));
+    sun.target.position.copy(center);
+    Object.assign(sun.shadow.camera, { left: -size, right: size, top: size, bottom: -size, far: size * 5 });
+    const orbit = new OrbitControls(camera, renderer.domElement);
+    orbit.target.copy(center);
+
+    const resize = () => {
+      renderer.setSize(innerWidth, innerHeight);
+      camera.aspect = innerWidth / innerHeight;
+      camera.updateProjectionMatrix();
+    };
+    addEventListener("resize", resize);
+    resize();
+
+    let seconds = Number(query.get("time") ?? 0), playing = !query.has("time"), last;
+    const setPlaying = (value) => {
+      playing = value;
+      play.textContent = playing ? "Pause" : "Play";
+    };
+    setPlaying(playing);
+    play.addEventListener("click", () => {
+      if (!playing && seconds >= player.duration) seconds = 0;
+      setPlaying(!playing);
+    });
+    time.max = player.duration;
+    time.addEventListener("input", () => { setPlaying(false); seconds = time.valueAsNumber; });
+
+    renderer.setAnimationLoop((now) => {
+      if (playing) {
+        seconds += (now - (last ?? now)) / 1000;
+        if (seconds > player.duration + 1) seconds = 0; // hold the end, then repeat
+      }
+      last = now;
+      player.setTime(seconds);
+      const shown = Math.min(seconds, player.duration);
+      time.value = shown;
+      label.value = `${shown.toFixed(2)} / ${player.duration.toFixed(2)} s`;
+      orbit.update();
+      renderer.render(scene, camera);
+    });
+  }
+</script>
+</body>
+</html>
